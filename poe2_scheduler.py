@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PoE2 予約起動 & 自動クリック ツール (Windows専用 / 標準ライブラリのみ)
-
-- 指定時刻に Steam 経由で Path of Exile 2 を起動
-- ウィンドウが出たら、登録した位置(ゲーム画面に対する相対位置)を順番にクリック
-"""
+"""PoE2 予約起動クリッカー (Windows専用 / 標準ライブラリのみ)"""
 import ctypes
 import json
 import os
@@ -20,6 +16,17 @@ APP_NAME = "PoE2 予約起動クリッカー"
 STEAM_URL = "steam://rungameid/2694490"
 WINDOW_TITLE_KEYWORD = "path of exile 2"
 
+# ---- 配色 (黒 x 赤) ----
+BG = "#0b0b0d"
+PANEL = "#16161a"
+PANEL2 = "#202026"
+RED = "#e0262f"
+RED_DARK = "#8f1219"
+RED_HOVER = "#ff3b44"
+FG = "#f2f2f2"
+SUB = "#9a9aa3"
+FONT = "Yu Gothic UI"
+
 if getattr(sys, "frozen", False):
     BASE_DIR = os.path.dirname(sys.executable)
 else:
@@ -28,7 +35,7 @@ CONFIG_PATH = os.path.join(BASE_DIR, "poe2_scheduler_config.json")
 
 user32 = ctypes.windll.user32
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # ずれ防止: DPI対応
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
     try:
         user32.SetProcessDPIAware()
@@ -37,6 +44,8 @@ except Exception:
 
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+WEEK = "月火水木金土日"
+WAIT_CHOICES = [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300]
 
 
 class POINT(ctypes.Structure):
@@ -44,7 +53,6 @@ class POINT(ctypes.Structure):
 
 
 def find_game_window():
-    """タイトルに 'Path of Exile 2' を含む可視ウィンドウの hwnd を返す"""
     found = []
     EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
@@ -63,7 +71,6 @@ def find_game_window():
 
 
 def client_rect_on_screen(hwnd):
-    """クライアント領域の (left, top, width, height) をスクリーン座標で返す"""
     rc = wintypes.RECT()
     user32.GetClientRect(hwnd, ctypes.byref(rc))
     pt = POINT(0, 0)
@@ -88,61 +95,128 @@ def click_relative(hwnd, rx, ry):
     click_at(left + rx * w, top + ry * h)
 
 
+def make_button(parent, text, command, primary=False, width=None):
+    base = RED if primary else PANEL2
+    hover = RED_HOVER if primary else RED_DARK
+    b = tk.Button(parent, text=text, command=command, bg=base, fg=FG,
+                  activebackground=hover, activeforeground="#fff",
+                  disabledforeground="#55555c", relief="flat", bd=0,
+                  font=(FONT, 11, "bold"), padx=14, pady=8, cursor="hand2",
+                  width=width)
+    b._base, b._hover = base, hover
+    b.bind("<Enter>", lambda e: b.config(bg=b._hover) if str(b["state"]) == "normal" else None)
+    b.bind("<Leave>", lambda e: b.config(bg=b._base))
+    return b
+
+
 class App:
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
-        root.geometry("560x600")
+        root.geometry("600x760")
+        root.configure(bg=BG)
+        root.minsize(560, 720)
         self.q = queue.Queue()
         self.cancel = threading.Event()
         self.worker = None
-        self.steps = []  # {"rx":float,"ry":float,"wait":float}
+        self.active = False
 
+        self.setup_style()
         cfg = self.load_config()
         self.steps = cfg.get("steps", [])
+        hh, mm = cfg.get("hour", "20"), cfg.get("minute", "00")
 
-        f = ttk.Frame(root, padding=10)
-        f.pack(fill="both", expand=True)
+        wrap = tk.Frame(root, bg=BG, padx=18, pady=14)
+        wrap.pack(fill="both", expand=True)
 
-        ttk.Label(f, text="① 起動時刻 (24時間表記 HH:MM:SS)").pack(anchor="w")
-        row = ttk.Frame(f); row.pack(anchor="w", pady=4)
-        self.time_var = tk.StringVar(value=cfg.get("time", "20:00:00"))
-        ttk.Entry(row, textvariable=self.time_var, width=10).pack(side="left")
-        self.target_label = ttk.Label(row, text="")
-        self.target_label.pack(side="left", padx=10)
+        tk.Label(wrap, text="PoE2  予約起動", bg=BG, fg=RED,
+                 font=(FONT, 22, "bold")).pack(anchor="w")
+        tk.Frame(wrap, bg=RED, height=3).pack(fill="x", pady=(4, 12))
 
-        ttk.Label(f, text="② 起動後のクリック手順 (上から順に実行)").pack(anchor="w", pady=(10, 0))
-        self.listbox = tk.Listbox(f, height=9)
-        self.listbox.pack(fill="x", pady=4)
+        # ---- 1. 起動時刻 ----
+        card1 = tk.Frame(wrap, bg=PANEL, padx=14, pady=12)
+        card1.pack(fill="x")
+        tk.Label(card1, text="① 起動する時刻を選ぶ", bg=PANEL, fg=FG,
+                 font=(FONT, 12, "bold")).pack(anchor="w")
+        row = tk.Frame(card1, bg=PANEL)
+        row.pack(anchor="w", pady=8)
+        self.hour_var = tk.StringVar(value=hh)
+        self.min_var = tk.StringVar(value=mm)
+        self.hour_cb = ttk.Combobox(row, textvariable=self.hour_var, width=3, state="readonly",
+                                    values=[f"{i:02d}" for i in range(24)], font=(FONT, 20, "bold"))
+        self.hour_cb.pack(side="left")
+        tk.Label(row, text="時", bg=PANEL, fg=FG, font=(FONT, 14, "bold")).pack(side="left", padx=(4, 14))
+        self.min_cb = ttk.Combobox(row, textvariable=self.min_var, width=3, state="readonly",
+                                   values=[f"{i:02d}" for i in range(60)], font=(FONT, 20, "bold"))
+        self.min_cb.pack(side="left")
+        tk.Label(row, text="分", bg=PANEL, fg=FG, font=(FONT, 14, "bold")).pack(side="left", padx=(4, 18))
+        self.confirm_btn = make_button(row, "確定", self.confirm, primary=True, width=8)
+        self.confirm_btn.pack(side="left")
+        self.cancel_btn = make_button(row, "取消", self.stop, width=6)
+        self.cancel_btn.pack(side="left", padx=8)
+        self.cancel_btn.config(state="disabled")
 
-        rec = ttk.Frame(f); rec.pack(anchor="w", pady=2)
-        ttk.Label(rec, text="このクリックの前に待つ秒数:").pack(side="left")
+        self.target_var = tk.StringVar(value="まだ予約されていません")
+        tk.Label(card1, textvariable=self.target_var, bg=PANEL, fg=SUB,
+                 font=(FONT, 11)).pack(anchor="w")
+        self.count_var = tk.StringVar(value="--時間 --分 --秒")
+        tk.Label(card1, textvariable=self.count_var, bg=PANEL, fg=RED,
+                 font=(FONT, 28, "bold")).pack(anchor="w", pady=(2, 0))
+        self.count_sub = tk.StringVar(value="")
+        tk.Label(card1, textvariable=self.count_sub, bg=PANEL, fg=FG,
+                 font=(FONT, 11)).pack(anchor="w")
+
+        # ---- 2. クリック手順 ----
+        card2 = tk.Frame(wrap, bg=PANEL, padx=14, pady=12)
+        card2.pack(fill="both", expand=True, pady=(12, 0))
+        tk.Label(card2, text="② 起動後にクリックする場所 (上から順に実行)", bg=PANEL, fg=FG,
+                 font=(FONT, 12, "bold")).pack(anchor="w")
+        self.listbox = tk.Listbox(card2, height=6, bg=PANEL2, fg=FG, bd=0, highlightthickness=0,
+                                  selectbackground=RED, selectforeground="#fff",
+                                  font=(FONT, 11), activestyle="none")
+        self.listbox.pack(fill="both", expand=True, pady=8)
+
+        wr = tk.Frame(card2, bg=PANEL)
+        wr.pack(anchor="w")
+        tk.Label(wr, text="このクリックの前に待つ秒数:", bg=PANEL, fg=FG, font=(FONT, 11)).pack(side="left")
         self.wait_var = tk.StringVar(value="10")
-        ttk.Spinbox(rec, from_=0, to=600, width=6, textvariable=self.wait_var).pack(side="left", padx=4)
+        ttk.Combobox(wr, textvariable=self.wait_var, width=5, state="readonly",
+                     values=[str(v) for v in WAIT_CHOICES], font=(FONT, 12)).pack(side="left", padx=6)
+        tk.Label(wr, text="秒", bg=PANEL, fg=FG, font=(FONT, 11)).pack(side="left")
 
-        btns = ttk.Frame(f); btns.pack(anchor="w", pady=4)
-        ttk.Button(btns, text="位置を記録 (5秒後にカーソル位置)", command=self.record).pack(side="left")
-        ttk.Button(btns, text="選択を削除", command=self.delete).pack(side="left", padx=4)
-        ttk.Button(btns, text="↑", width=3, command=lambda: self.move(-1)).pack(side="left")
-        ttk.Button(btns, text="↓", width=3, command=lambda: self.move(1)).pack(side="left")
-        ttk.Label(f, text="※ ゲームを開いた状態で、クリックしたい場所にマウスを置いて待つと記録されます",
-                  foreground="#666").pack(anchor="w")
+        br = tk.Frame(card2, bg=PANEL)
+        br.pack(anchor="w", pady=8)
+        make_button(br, "位置を記録 (5秒後)", self.record, primary=True).pack(side="left")
+        make_button(br, "削除", self.delete).pack(side="left", padx=6)
+        make_button(br, "↑", lambda: self.move(-1)).pack(side="left")
+        make_button(br, "↓", lambda: self.move(1)).pack(side="left", padx=(6, 0))
+        tk.Label(card2, text="ゲームを開いた状態で、クリックしたい場所にマウスを置いて待つと記録されます",
+                 bg=PANEL, fg=SUB, font=(FONT, 9)).pack(anchor="w")
+        make_button(card2, "クリックだけテスト実行 (ゲーム起動済み用)", self.test_run).pack(anchor="w", pady=(10, 0))
 
-        self.test_btn = ttk.Button(f, text="クリック手順だけテスト実行 (ゲーム起動済み用)", command=self.test_run)
-        self.test_btn.pack(anchor="w", pady=6)
-
-        ttk.Separator(f).pack(fill="x", pady=8)
-        ctl = ttk.Frame(f); ctl.pack(anchor="w")
-        self.start_btn = ttk.Button(ctl, text="予約開始", command=self.start)
-        self.start_btn.pack(side="left")
-        self.stop_btn = ttk.Button(ctl, text="キャンセル", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=6)
-
+        # ---- ステータス ----
         self.status = tk.StringVar(value="待機中")
-        ttk.Label(f, textvariable=self.status, wraplength=520, foreground="#0a5").pack(anchor="w", pady=8)
+        tk.Label(wrap, textvariable=self.status, bg=BG, fg=SUB, wraplength=560, justify="left",
+                 font=(FONT, 10)).pack(anchor="w", pady=(10, 0))
 
         self.refresh_list()
         self.root.after(200, self.pump)
+
+    def setup_style(self):
+        st = ttk.Style()
+        st.theme_use("clam")
+        st.configure("TCombobox", fieldbackground=PANEL2, background=RED, foreground=FG,
+                     arrowcolor="#fff", bordercolor=RED_DARK, lightcolor=PANEL2, darkcolor=PANEL2,
+                     arrowsize=18, padding=4)
+        st.map("TCombobox",
+               fieldbackground=[("readonly", PANEL2)], foreground=[("readonly", FG)],
+               selectbackground=[("readonly", PANEL2)], selectforeground=[("readonly", FG)],
+               background=[("active", RED_HOVER), ("readonly", RED)])
+        self.root.option_add("*TCombobox*Listbox.background", PANEL2)
+        self.root.option_add("*TCombobox*Listbox.foreground", FG)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", RED)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#fff")
+        self.root.option_add("*TCombobox*Listbox.font", (FONT, 14))
 
     # ---- 設定 ----
     def load_config(self):
@@ -155,8 +229,8 @@ class App:
     def save_config(self):
         try:
             with open(CONFIG_PATH, "w", encoding="utf-8") as fp:
-                json.dump({"time": self.time_var.get(), "steps": self.steps}, fp,
-                          ensure_ascii=False, indent=2)
+                json.dump({"hour": self.hour_var.get(), "minute": self.min_var.get(),
+                           "steps": self.steps}, fp, ensure_ascii=False, indent=2)
         except Exception as e:
             self.status.set(f"設定の保存に失敗: {e}")
 
@@ -164,7 +238,7 @@ class App:
     def refresh_list(self):
         self.listbox.delete(0, "end")
         for i, s in enumerate(self.steps, 1):
-            self.listbox.insert("end", f"{i}. {s['wait']:g}秒待つ → クリック (横 {s['rx']*100:.1f}%, 縦 {s['ry']*100:.1f}%)")
+            self.listbox.insert("end", f"  {i}.  {s['wait']:g}秒待つ → クリック  (横 {s['rx']*100:.1f}% / 縦 {s['ry']*100:.1f}%)")
         self.save_config()
 
     def delete(self):
@@ -184,11 +258,7 @@ class App:
             self.listbox.selection_set(j)
 
     def record(self):
-        try:
-            wait = float(self.wait_var.get())
-        except ValueError:
-            messagebox.showerror(APP_NAME, "待つ秒数は数字で入力してください")
-            return
+        wait = float(self.wait_var.get())
         hwnd = find_game_window()
         if not hwnd:
             messagebox.showwarning(APP_NAME, "Path of Exile 2 のウィンドウが見つかりません。先にゲームを起動してください。")
@@ -208,41 +278,36 @@ class App:
                 return
             self.steps.append({"rx": rx, "ry": ry, "wait": wait})
             self.refresh_list()
-            self.status.set(f"記録しました (横 {rx*100:.1f}%, 縦 {ry*100:.1f}%)")
+            self.status.set(f"記録しました (横 {rx*100:.1f}% / 縦 {ry*100:.1f}%)")
 
         countdown(5)
 
-    # ---- 実行 ----
-    def parse_target(self):
-        t = datetime.strptime(self.time_var.get().strip(), "%H:%M:%S").time()
+    # ---- 予約 ----
+    def confirm(self):
         now = datetime.now()
-        target = datetime.combine(now.date(), t)
+        target = now.replace(hour=int(self.hour_var.get()), minute=int(self.min_var.get()),
+                             second=0, microsecond=0)
         if target <= now:
             target += timedelta(days=1)
-        return target
-
-    def start(self):
-        if not self.steps:
-            messagebox.showwarning(APP_NAME, "クリック手順が空です。先に位置を記録してください")
-            return
-        try:
-            target = self.parse_target()
-        except ValueError:
-            messagebox.showerror(APP_NAME, "時刻は HH:MM:SS 形式で入力してください (例 20:00:00)")
-            return
         self.save_config()
         self.cancel.clear()
-        self.start_btn.config(state="disabled")
-        self.stop_btn.config(state="normal")
-        self.target_label.config(text=f"→ {target:%m/%d %H:%M:%S} に起動")
+        self.active = True
+        self.confirm_btn.config(state="disabled")
+        self.cancel_btn.config(state="normal")
+        self.hour_cb.config(state="disabled")
+        self.min_cb.config(state="disabled")
+        self.target_var.set(f"起動予定:  {target:%m/%d}({WEEK[target.weekday()]})  {target:%H:%M}")
+        self.count_sub.set("後に起動します")
         self.worker = threading.Thread(target=self.run, args=(target, True), daemon=True)
         self.worker.start()
 
     def test_run(self):
-        if not self.steps:
+        if not self.steps or self.active:
             return
         self.cancel.clear()
-        self.stop_btn.config(state="normal")
+        self.active = True
+        self.confirm_btn.config(state="disabled")
+        self.cancel_btn.config(state="normal")
         self.worker = threading.Thread(target=self.run, args=(None, False), daemon=True)
         self.worker.start()
 
@@ -271,13 +336,17 @@ class App:
                         self.say("キャンセルしました"); return
                     h, rem = divmod(int(remain), 3600)
                     m, s = divmod(rem, 60)
-                    self.say(f"起動まであと {h:02d}:{m:02d}:{s:02d}")
+                    self.q.put(("count", f"{h}時間 {m:02d}分 {s:02d}秒"))
                     time.sleep(0.2)
+                self.q.put(("count", "起動中…"))
                 if find_game_window():
                     self.say("すでにゲームが起動中のため、起動処理はスキップします")
                 else:
                     self.say("Steam 経由でPoE2を起動中…")
                     os.startfile(STEAM_URL)
+
+            if not self.steps:
+                self.say("起動しました (クリック手順は未登録)"); return
 
             self.say("ゲームウィンドウを待っています…(最大5分)")
             hwnd = None
@@ -310,9 +379,17 @@ class App:
                 kind, val = self.q.get_nowait()
                 if kind == "status":
                     self.status.set(val)
+                elif kind == "count":
+                    self.count_var.set(val)
                 elif kind == "done":
-                    self.start_btn.config(state="normal")
-                    self.stop_btn.config(state="disabled")
+                    self.active = False
+                    self.confirm_btn.config(state="normal")
+                    self.cancel_btn.config(state="disabled")
+                    self.hour_cb.config(state="readonly")
+                    self.min_cb.config(state="readonly")
+                    self.count_var.set("--時間 --分 --秒")
+                    self.count_sub.set("")
+                    self.target_var.set("まだ予約されていません")
         except queue.Empty:
             pass
         self.root.after(200, self.pump)
