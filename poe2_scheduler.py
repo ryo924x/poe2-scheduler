@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """PoE2 予約起動クリッカー (Windows専用 / 標準ライブラリのみ)"""
+import base64
 import ctypes
 import json
 import os
@@ -17,14 +18,15 @@ STEAM_URL = "steam://rungameid/2694490"
 WINDOW_TITLE_KEYWORD = "path of exile 2"
 
 # ---- 配色 (黒 x 赤) ----
-BG = "#0b0b0d"
-PANEL = "#16161a"
-PANEL2 = "#202026"
-RED = "#e0262f"
-RED_DARK = "#8f1219"
-RED_HOVER = "#ff3b44"
-FG = "#f2f2f2"
-SUB = "#9a9aa3"
+BG = "#101113"
+PANEL = "#17181b"
+PANEL2 = "#222327"
+RED = "#a63d44"
+RED_DARK = "#5e2a2f"
+RED_HOVER = "#bf4d55"
+FG = "#e6e3e0"
+SUB = "#8d8f96"
+SOFT = "#e8cdc9"
 FONT = "Yu Gothic UI"
 
 if getattr(sys, "frozen", False):
@@ -113,9 +115,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
-        root.geometry("600x760")
         root.configure(bg=BG)
-        root.minsize(560, 720)
         self.q = queue.Queue()
         self.cancel = threading.Event()
         self.worker = None
@@ -129,9 +129,9 @@ class App:
         wrap = tk.Frame(root, bg=BG, padx=18, pady=14)
         wrap.pack(fill="both", expand=True)
 
-        tk.Label(wrap, text="PoE2  予約起動", bg=BG, fg=RED,
+        tk.Label(wrap, text="PoE2  予約起動", bg=BG, fg=RED_HOVER,
                  font=(FONT, 22, "bold")).pack(anchor="w")
-        tk.Frame(wrap, bg=RED, height=3).pack(fill="x", pady=(4, 12))
+        tk.Frame(wrap, bg=RED_DARK, height=2).pack(fill="x", pady=(4, 12))
 
         # ---- 1. 起動時刻 ----
         card1 = tk.Frame(wrap, bg=PANEL, padx=14, pady=12)
@@ -160,7 +160,7 @@ class App:
         tk.Label(card1, textvariable=self.target_var, bg=PANEL, fg=SUB,
                  font=(FONT, 11)).pack(anchor="w")
         self.count_var = tk.StringVar(value="--時間 --分 --秒")
-        tk.Label(card1, textvariable=self.count_var, bg=PANEL, fg=RED,
+        tk.Label(card1, textvariable=self.count_var, bg=PANEL, fg=SOFT,
                  font=(FONT, 28, "bold")).pack(anchor="w", pady=(2, 0))
         self.count_sub = tk.StringVar(value="")
         tk.Label(card1, textvariable=self.count_sub, bg=PANEL, fg=FG,
@@ -171,8 +171,8 @@ class App:
         card2.pack(fill="both", expand=True, pady=(12, 0))
         tk.Label(card2, text="② 起動後にクリックする場所 (上から順に実行)", bg=PANEL, fg=FG,
                  font=(FONT, 12, "bold")).pack(anchor="w")
-        self.listbox = tk.Listbox(card2, height=6, bg=PANEL2, fg=FG, bd=0, highlightthickness=0,
-                                  selectbackground=RED, selectforeground="#fff",
+        self.listbox = tk.Listbox(card2, height=5, bg=PANEL2, fg=FG, bd=0, highlightthickness=0,
+                                  selectbackground=RED_DARK, selectforeground="#fff",
                                   font=(FONT, 11), activestyle="none")
         self.listbox.pack(fill="both", expand=True, pady=8)
 
@@ -188,10 +188,14 @@ class App:
         br.pack(anchor="w", pady=8)
         make_button(br, "位置を記録 (5秒後)", self.record, primary=True).pack(side="left")
         make_button(br, "削除", self.delete).pack(side="left", padx=6)
-        make_button(br, "↑", lambda: self.move(-1)).pack(side="left")
-        make_button(br, "↓", lambda: self.move(1)).pack(side="left", padx=(6, 0))
+        make_button(br, "上へ", lambda: self.move(-1)).pack(side="left")
+        make_button(br, "下へ", lambda: self.move(1)).pack(side="left", padx=(6, 0))
         tk.Label(card2, text="ゲームを開いた状態で、クリックしたい場所にマウスを置いて待つと記録されます",
                  bg=PANEL, fg=SUB, font=(FONT, 9)).pack(anchor="w")
+        sr = tk.Frame(card2, bg=PANEL)
+        sr.pack(anchor="w", pady=(10, 0))
+        make_button(sr, "共有コードをコピー", self.export_code).pack(side="left")
+        make_button(sr, "共有コードを読み込む", self.import_code).pack(side="left", padx=6)
         make_button(card2, "クリックだけテスト実行 (ゲーム起動済み用)", self.test_run).pack(anchor="w", pady=(10, 0))
 
         # ---- ステータス ----
@@ -201,20 +205,45 @@ class App:
 
         self.refresh_list()
         self.root.after(200, self.pump)
+        self.root.update()
+        self.root.minsize(self.root.winfo_width(), self.root.winfo_height())
+        self.dark_titlebar()
+
+    def dark_titlebar(self, win=None):
+        """タイトルバーを黒にする (Windows 10/11)"""
+        try:
+            hwnd = user32.GetParent((win or self.root).winfo_id())
+            dwm = ctypes.windll.dwmapi
+
+            def setattr_(attr, val):
+                v = ctypes.c_int(val)
+                dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), 4)
+
+            def rgb(h):
+                return int(h[1:3], 16) | (int(h[3:5], 16) << 8) | (int(h[5:7], 16) << 16)
+
+            setattr_(20, 1)  # 黒テーマ (Win11/新しいWin10)
+            setattr_(19, 1)  # 古いWin10用
+            setattr_(35, rgb(BG))   # バーの色 (Win11)
+            setattr_(36, rgb(FG))   # バーの文字色 (Win11)
+            setattr_(34, rgb(PANEL2))  # 枠線の色 (Win11)
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x27)  # 再描画
+        except Exception:
+            pass
 
     def setup_style(self):
         st = ttk.Style()
         st.theme_use("clam")
-        st.configure("TCombobox", fieldbackground=PANEL2, background=RED, foreground=FG,
-                     arrowcolor="#fff", bordercolor=RED_DARK, lightcolor=PANEL2, darkcolor=PANEL2,
+        st.configure("TCombobox", fieldbackground=PANEL2, background=PANEL2, foreground=FG,
+                     arrowcolor=FG, bordercolor="#3a3b41", lightcolor=PANEL2, darkcolor=PANEL2,
                      arrowsize=18, padding=4)
         st.map("TCombobox",
                fieldbackground=[("readonly", PANEL2)], foreground=[("readonly", FG)],
                selectbackground=[("readonly", PANEL2)], selectforeground=[("readonly", FG)],
-               background=[("active", RED_HOVER), ("readonly", RED)])
+               background=[("active", RED_DARK), ("readonly", PANEL2)])
         self.root.option_add("*TCombobox*Listbox.background", PANEL2)
         self.root.option_add("*TCombobox*Listbox.foreground", FG)
-        self.root.option_add("*TCombobox*Listbox.selectBackground", RED)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", RED_DARK)
         self.root.option_add("*TCombobox*Listbox.selectForeground", "#fff")
         self.root.option_add("*TCombobox*Listbox.font", (FONT, 14))
 
@@ -256,6 +285,68 @@ class App:
             self.steps[i], self.steps[j] = self.steps[j], self.steps[i]
             self.refresh_list()
             self.listbox.selection_set(j)
+
+    # ---- 共有 ----
+    def export_code(self):
+        if not self.steps:
+            self.status.set("共有するクリック手順がありません。先に位置を記録してください")
+            return
+        data = json.dumps({"v": 1, "steps": self.steps}, separators=(",", ":"))
+        code = "POE2-" + base64.urlsafe_b64encode(data.encode("utf-8")).decode("ascii")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(code)
+        self.root.update()
+        self.status.set("共有コードをコピーしました。LINEやDiscordに貼り付けて送ってください")
+
+    @staticmethod
+    def parse_code(text):
+        t = "".join(text.split())
+        if t.startswith("POE2-"):
+            t = t[5:]
+        t += "=" * (-len(t) % 4)
+        data = json.loads(base64.urlsafe_b64decode(t.encode("ascii")).decode("utf-8"))
+        steps = []
+        for st in data["steps"]:
+            rx, ry, wait = float(st["rx"]), float(st["ry"]), float(st["wait"])
+            if not (0 <= rx <= 1 and 0 <= ry <= 1 and 0 <= wait <= 3600):
+                raise ValueError("範囲外の値")
+            steps.append({"rx": rx, "ry": ry, "wait": wait})
+        if not steps:
+            raise ValueError("空")
+        return steps
+
+    def import_code(self):
+        win = tk.Toplevel(self.root)
+        win.title("共有コードを読み込む")
+        win.configure(bg=BG, padx=16, pady=14)
+        win.transient(self.root)
+        tk.Label(win, text="もらった共有コードを貼り付けてください", bg=BG, fg=FG,
+                 font=(FONT, 12, "bold")).pack(anchor="w")
+        box = tk.Text(win, width=56, height=6, bg=PANEL2, fg=FG, insertbackground=FG,
+                      relief="flat", font=("Consolas", 10), wrap="char")
+        box.pack(pady=8)
+        box.focus_set()
+
+        def do():
+            try:
+                steps = self.parse_code(box.get("1.0", "end"))
+            except Exception:
+                messagebox.showerror(APP_NAME, "共有コードが正しくありません。コピーし直してください。", parent=win)
+                return
+            if self.steps and not messagebox.askyesno(
+                    APP_NAME, "今のクリック手順は消えて、置き換わります。よろしいですか?", parent=win):
+                return
+            self.steps = steps
+            self.refresh_list()
+            self.status.set(f"{len(steps)}件のクリック手順を読み込みました")
+            win.destroy()
+
+        row = tk.Frame(win, bg=BG)
+        row.pack(anchor="e")
+        make_button(row, "読み込む", do, primary=True).pack(side="left")
+        make_button(row, "閉じる", win.destroy).pack(side="left", padx=6)
+        win.update()
+        self.dark_titlebar(win)
 
     def record(self):
         wait = float(self.wait_var.get())
