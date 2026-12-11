@@ -173,8 +173,9 @@ class App:
                  font=(FONT, 12, "bold")).pack(anchor="w")
         self.listbox = tk.Listbox(card2, height=5, bg=PANEL2, fg=FG, bd=0, highlightthickness=0,
                                   selectbackground=RED_DARK, selectforeground="#fff",
-                                  font=(FONT, 11), activestyle="none")
+                                  font=(FONT, 11), activestyle="none", exportselection=False)
         self.listbox.pack(fill="both", expand=True, pady=8)
+        self.listbox.bind("<<ListboxSelect>>", self.on_select)
 
         wr = tk.Frame(card2, bg=PANEL)
         wr.pack(anchor="w")
@@ -183,6 +184,7 @@ class App:
         ttk.Combobox(wr, textvariable=self.wait_var, width=5, state="readonly",
                      values=[str(v) for v in WAIT_CHOICES], font=(FONT, 12)).pack(side="left", padx=6)
         tk.Label(wr, text="秒", bg=PANEL, fg=FG, font=(FONT, 11)).pack(side="left")
+        make_button(wr, "選んだ行に反映", self.apply_wait).pack(side="left", padx=(12, 0))
 
         br = tk.Frame(card2, bg=PANEL)
         br.pack(anchor="w", pady=8)
@@ -270,6 +272,22 @@ class App:
         for i, s in enumerate(self.steps, 1):
             self.listbox.insert("end", f"  {i}.  {s['wait']:g}秒待つ → クリック  (横 {s['rx']*100:.1f}% / 縦 {s['ry']*100:.1f}%)")
         self.save_config()
+
+    def on_select(self, _event=None):
+        sel = self.listbox.curselection()
+        if sel:
+            self.wait_var.set(f"{self.steps[sel[0]]['wait']:g}")
+
+    def apply_wait(self):
+        sel = self.listbox.curselection()
+        if not sel:
+            self.status.set("秒数を変えたい行を、リストから先に選んでください")
+            return
+        i = sel[0]
+        self.steps[i]["wait"] = float(self.wait_var.get())
+        self.refresh_list()
+        self.listbox.selection_set(i)
+        self.status.set(f"手順{i+1}の待ち時間を {self.steps[i]['wait']:g}秒 に変更しました")
 
     def delete(self):
         sel = self.listbox.curselection()
