@@ -192,6 +192,15 @@ class App:
         make_button(br, "削除", self.delete).pack(side="left", padx=6)
         make_button(br, "上へ", lambda: self.move(-1)).pack(side="left")
         make_button(br, "下へ", lambda: self.move(1)).pack(side="left", padx=(6, 0))
+        ar = tk.Frame(card2, bg=PANEL)
+        ar.pack(anchor="w", pady=(0, 6))
+        tk.Label(ar, text="位置の微調整  動かす幅:", bg=PANEL, fg=FG, font=(FONT, 11)).pack(side="left")
+        self.step_var = tk.StringVar(value="0.5")
+        ttk.Combobox(ar, textvariable=self.step_var, width=4, state="readonly",
+                     values=["0.1", "0.5", "1", "2", "5"], font=(FONT, 12)).pack(side="left", padx=6)
+        tk.Label(ar, text="%", bg=PANEL, fg=FG, font=(FONT, 11)).pack(side="left", padx=(0, 10))
+        for label, dx, dy in (("左", -1, 0), ("右", 1, 0), ("上", 0, -1), ("下", 0, 1)):
+            make_button(ar, label, lambda dx=dx, dy=dy: self.nudge(dx, dy)).pack(side="left", padx=2)
         tk.Label(card2, text="ゲームを開いた状態で、クリックしたい場所にマウスを置いて待つと記録されます",
                  bg=PANEL, fg=SUB, font=(FONT, 9)).pack(anchor="w")
         sr = tk.Frame(card2, bg=PANEL)
@@ -367,7 +376,38 @@ class App:
         win.update()
         self.dark_titlebar(win)
 
-    def record(self):
+    def move_cursor_to(self, st):
+        hwnd = find_game_window()
+        if hwnd:
+            left, top, w, h = client_rect_on_screen(hwnd)
+        else:
+            left, top = 0, 0
+            w, h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        user32.SetCursorPos(int(left + st["rx"] * w), int(top + st["ry"] * h))
+
+    def nudge(self, dx, dy):
+        sel = self.listbox.curselection()
+        if not sel:
+            self.status.set("位置を調整したい行を、リストから先に選んでください")
+            return
+        i = sel[0]
+        st = self.steps[i]
+        d = float(self.step_var.get()) / 100
+        st["rx"] = min(1.0, max(0.0, st["rx"] + dx * d))
+        st["ry"] = min(1.0, max(0.0, st["ry"] + dy * d))
+        self.refresh_list()
+        self.listbox.selection_set(i)
+        self.move_cursor_to(st)
+        self.status.set(f"手順{i+1}: 横 {st['rx']*100:.1f}% / 縦 {st['ry']*100:.1f}% に調整しました")
+
+    def rerecord(self):
+        sel = self.listbox.curselection()
+        if not sel:
+            self.status.set("場所を撮り直したい行を、リストから先に選んでください")
+            return
+        self.record(replace=sel[0])
+
+    def record(self, replace=None):
         wait = float(self.wait_var.get())
         hwnd = find_game_window()
         if not hwnd:
@@ -386,9 +426,15 @@ class App:
             if not (0 <= rx <= 1 and 0 <= ry <= 1):
                 self.status.set("カーソルがゲーム画面の外でした。もう一度記録してください")
                 return
-            self.steps.append({"rx": rx, "ry": ry, "wait": wait})
-            self.refresh_list()
-            self.status.set(f"記録しました (横 {rx*100:.1f}% / 縦 {ry*100:.1f}%)")
+            if replace is None:
+                self.steps.append({"rx": rx, "ry": ry, "wait": wait})
+                self.refresh_list()
+                self.status.set(f"記録しました (横 {rx*100:.1f}% / 縦 {ry*100:.1f}%)")
+            else:
+                self.steps[replace]["rx"], self.steps[replace]["ry"] = rx, ry
+                self.refresh_list()
+                self.listbox.selection_set(replace)
+                self.status.set(f"手順{replace+1}の位置を変更しました (横 {rx*100:.1f}% / 縦 {ry*100:.1f}%)")
 
         countdown(5)
 
