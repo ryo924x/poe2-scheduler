@@ -196,6 +196,7 @@ class App:
         sr.pack(anchor="w", pady=(10, 0))
         make_button(sr, "共有コードをコピー", self.export_code).pack(side="left")
         make_button(sr, "共有コードを読み込む", self.import_code).pack(side="left", padx=6)
+        make_button(card2, "位置を確認 (カーソルが動くだけ・クリックなし)", self.preview).pack(anchor="w", pady=(10, 0))
         make_button(card2, "クリックだけテスト実行 (ゲーム起動済み用)", self.test_run).pack(anchor="w", pady=(10, 0))
 
         # ---- ステータス ----
@@ -392,8 +393,44 @@ class App:
         self.worker = threading.Thread(target=self.run, args=(target, True), daemon=True)
         self.worker.start()
 
+    def preview(self):
+        if not self.steps or self.active:
+            return
+        sel = self.listbox.curselection()
+        idxs = [sel[0]] if sel else list(range(len(self.steps)))
+        self.cancel.clear()
+        self.active = True
+        self.confirm_btn.config(state="disabled")
+        self.cancel_btn.config(state="normal")
+        threading.Thread(target=self.run_preview, args=(idxs,), daemon=True).start()
+
+    def run_preview(self, idxs):
+        try:
+            for i in idxs:
+                hwnd = find_game_window()
+                if hwnd:
+                    left, top, w, h = client_rect_on_screen(hwnd)
+                    where = "ゲーム画面"
+                else:
+                    left, top = 0, 0
+                    w, h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+                    where = "メインモニター全体(ゲーム未起動)"
+                st = self.steps[i]
+                user32.SetCursorPos(int(left + st["rx"] * w), int(top + st["ry"] * h))
+                self.say(f"手順{i+1}: {where}の 横{st['rx']*100:.1f}% / 縦{st['ry']*100:.1f}% に移動中 (クリックはしません)")
+                if not self.sleep_cancelable(2.5):
+                    self.say("中止しました"); return
+            self.say("確認が終わりました (クリックはしていません)")
+        except Exception as e:
+            self.say(f"エラー: {e}")
+        finally:
+            self.q.put(("done", None))
+
     def test_run(self):
         if not self.steps or self.active:
+            return
+        if not find_game_window():
+            self.status.set("ゲームが起動していません。ゲームなしで確認するときは「位置を確認」を使ってください")
             return
         self.cancel.clear()
         self.active = True
